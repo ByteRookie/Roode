@@ -327,11 +327,15 @@ optional<uint16_t> VL53L1X::read_distance(ROI *roi, VL53L1_Error &status) {
       roode::Roode::log_event("xshut_reinitialize");
       ESP_LOGD(TAG, "XShut pin set HIGH - reset complete");
       this->wait_for_boot();
+      this->reinitialize_after_reset();  // Restore Init() + ranging mode + ROI
       roode::Roode::log_event("sensor_" + std::to_string(sensor_id_) + ".recovered_via_xshut");
       roode::Roode::log_event("sensor.recovered_via_xshut");
       recovery_count_++;
     }
-    record_failure();
+    // record_failure() already called inside reinitialize_after_reset path;
+    // still increment for non-XSHUT case.
+    if (!this->xshut_pin.has_value())
+      record_failure();
     return {};
   }
 
@@ -451,6 +455,35 @@ bool VL53L1X::validate_interrupt() {
   return ok;
 }
 
+void VL53L1X::reinitialize_after_reset() {
+  // After an XSHUT power cycle + wait_for_boot(), the sensor loses all configuration.
+  // Re-run Init() then restore offset, xtalk, and ranging mode so the sensor is
+  // back in the same state it was after setup().
+  auto status = this->sensor.Init();
+  if (status != VL53L1_ERROR_NONE) {
+    ESP_LOGE(TAG, "Re-init after reset failed: %d — marking sensor failed", status);
+    this->mark_failed();
+    return;
+  }
+  if (this->offset.has_value()) {
+    this->sensor.SetOffsetInMm(this->offset.value());
+  }
+  if (this->xtalk.has_value()) {
+    this->sensor.SetXTalk(this->xtalk.value());
+  }
+  if (this->ranging_mode != nullptr) {
+    // Call the underlying sensor methods directly — set_ranging_mode() guards
+    // against is_failed() which is fine, but we want to be explicit here.
+    this->sensor.SetDistanceMode(this->ranging_mode->mode);
+    this->sensor.SetTimingBudgetInMs(this->ranging_mode->timing_budget);
+    this->sensor.SetInterMeasurementInMs(this->ranging_mode->delay_between_measurements);
+  }
+  // Force ROI reconfiguration on the next read — the sensor forgot it too.
+  this->last_roi = nullptr;
+  this->consecutive_failures_ = 0;
+  ESP_LOGI(TAG, "Sensor re-initialized after reset");
+}
+
 void VL53L1X::restart() {
   if (this->xshut_pin.has_value()) {
     this->xshut_pin.value()->digital_write(false);
@@ -463,48 +496,58 @@ void VL53L1X::restart() {
     roode::Roode::log_event("xshut_reinitialize");
     ESP_LOGD(TAG, "XShut pin set HIGH - restart complete");
     this->wait_for_boot();
+    this->reinitialize_after_reset();
     roode::Roode::log_event("sensor_" + std::to_string(sensor_id_) + ".recovered_via_xshut");
     roode::Roode::log_event("sensor.recovered_via_xshut");
     recovery_count_++;
   } else {
     ESP_LOGW(TAG, "Restarting sensor without XSHUT pin");
     this->init();
+    if (this->ranging_mode != nullptr) {
+      this->sensor.SetDistanceMode(this->ranging_mode->mode);
+      this->sensor.SetTimingBudgetInMs(this->ranging_mode->timing_budget);
+      this->sensor.SetInterMeasurementInMs(this->ranging_mode->delay_between_measurements);
+    }
+    this->last_roi = nullptr;
+    this->consecutive_failures_ = 0;
   }
 }
 
 void VL53L1X::soft_reset() {
-
   if (this->xshut_pin.has_value()) {
     this->xshut_pin.value()->digital_write(false);
     roode::Roode::log_event("xshut_pulse_off_sensor_" + std::to_string(sensor_id_));
     roode::Roode::log_event("xshut_pulse_off");
-
     ESP_LOGW(TAG, "XShut pin set LOW - resetting sensor");
-
     delay(100);
     this->xshut_pin.value()->digital_write(true);
     roode::Roode::log_event("xshut_reinitialize_sensor_" + std::to_string(sensor_id_));
     roode::Roode::log_event("xshut_reinitialize");
-
     ESP_LOGD(TAG, "XShut pin set HIGH - reset complete");
-
     this->wait_for_boot();
+    this->reinitialize_after_reset();
     roode::Roode::log_event("sensor_" + std::to_string(sensor_id_) + ".recovered_via_xshut");
     roode::Roode::log_event("sensor.recovered_via_xshut");
     recovery_count_++;
   } else {
     ESP_LOGW(TAG, "Restarting sensor without XSHUT pin");
     this->init();
+    if (this->ranging_mode != nullptr) {
+      this->sensor.SetDistanceMode(this->ranging_mode->mode);
+      this->sensor.SetTimingBudgetInMs(this->ranging_mode->timing_budget);
+      this->sensor.SetInterMeasurementInMs(this->ranging_mode->delay_between_measurements);
+    }
+    this->last_roi = nullptr;
+    this->consecutive_failures_ = 0;
   }
 }
-
 
 void VL53L1X::record_failure() {
   if (++consecutive_failures_ >= 10) {
     roode::Roode::log_event("10 read errors — triggering recovery");
     ESP_LOGW(TAG, "10 read errors — triggering recovery");
     soft_reset();
-    consecutive_failures_ = 0;
+    // consecutive_failures_ reset inside reinitialize_after_reset()
   }
 }
 

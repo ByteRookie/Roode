@@ -84,6 +84,9 @@ class VL53L1X : public i2c::I2CDevice, public Component {
 
   void soft_reset();
   void record_failure();
+  // Re-initialize the sensor fully after a power cycle (XSHUT toggle).
+  // Must be called after wait_for_boot() to restore all configuration.
+  void reinitialize_after_reset();
 
   bool interrupt_active_{false};
   uint8_t interrupt_miss_count_{0};

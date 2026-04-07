@@ -65,9 +65,6 @@ vl53l1x:
       mode: INPUT_PULLUP
 roode:
   id: roode_platform
-  # I removed the { size: 1 } option here since it was redundant.
-  # Can always add back later if we have more sampling paramaters.
-  sampling: 1
   # defaults for both zones
   roi:
     # height: 14

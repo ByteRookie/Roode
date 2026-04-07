@@ -70,11 +70,6 @@ class Roode : public PollingComponent {
   void set_tof_sensor(TofSensor *sensor) { this->distanceSensor = sensor; }
   void set_invert_direction(bool dir) { invert_direction_ = dir; }
   void set_orientation(Orientation val) { orientation_ = val; }
-  void set_sampling_size(uint8_t size) {
-    samples = size;
-    entry->set_max_samples(size);
-    exit->set_max_samples(size);
-  }
   void set_distance_entry(sensor::Sensor *distance_entry_) { distance_entry = distance_entry_; }
   void set_distance_exit(sensor::Sensor *distance_exit_) { distance_exit = distance_exit_; }
   void set_people_counter(number::Number *counter) { this->people_counter = counter; }
@@ -218,6 +213,13 @@ class Roode : public PollingComponent {
   FSMState state_{STATE_IDLE};
   uint32_t state_started_ts{0};
 
+  // PathTrack state - moved from static locals in path_tracking() so they can be reset
+  int path_track_[4]{0, 0, 0, 0};
+  int path_track_filling_size_{1};
+  int left_previous_status_{NOBODY};
+  int right_previous_status_{NOBODY};
+  uint32_t path_track_start_ms_{0};
+
   unsigned long last_valid_crossing_ts_{0};
   unsigned long zone_triggered_start_[2]{0, 0};
 
@@ -235,7 +237,6 @@ class Roode : public PollingComponent {
   void publish_sensor_configuration(Zone *entry, Zone *exit, bool isMax);
   void updateCounter(int delta);
   Orientation orientation_{Parallel};
-  uint8_t samples{2};
   bool invert_direction_{false};
   int number_attempts = 20;  // TO DO: make this configurable
   int short_distance_threshold = 1300;

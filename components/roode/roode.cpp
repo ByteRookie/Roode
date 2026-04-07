@@ -121,7 +121,7 @@ Roode::~Roode() {
 }
 void Roode::dump_config() {
   ESP_LOGCONFIG(TAG, "Roode:");
-  ESP_LOGCONFIG(TAG, "  Sample size: %d", samples);
+  ESP_LOGCONFIG(TAG, "  Filter window: %d", filter_window_);
   LOG_UPDATE_INTERVAL(this);
   entry->dump_config();
   exit->dump_config();
@@ -132,7 +132,7 @@ void Roode::setup() {
   if (version_sensor != nullptr) {
     version_sensor->publish_state(VERSION);
   }
-  ESP_LOGI(SETUP, "Using sampling with sampling size: %d", samples);
+  ESP_LOGI(SETUP, "Using filter window: %d, mode: %d", filter_window_, (int) filter_mode_);
 
   if (this->distanceSensor->is_failed()) {
     this->mark_failed();
@@ -360,17 +360,38 @@ bool Roode::handle_sensor_status() {
 }
 
 void Roode::path_tracking(Zone *zone) {
-  static int PathTrack[] = {0, 0, 0, 0};
-  static int PathTrackFillingSize = 1;  // init this to 1 as we start from state
-                                        // where nobody is any of the zones
-  static int LeftPreviousStatus = NOBODY;
-  static int RightPreviousStatus = NOBODY;
   int CurrentZoneStatus = NOBODY;
   int AllZonesCurrentStatus = 0;
   int AnEventHasOccured = 0;
 
-  uint32_t timeout = state_ == STATE_ENTRY_ACTIVE ? 2500 : 3500;
-  if (state_ != STATE_IDLE && millis() - state_started_ts > timeout) {
+  // Timeout for partial crossing sequences - applies regardless of which zone triggered first.
+  // Without this, a partial crossing (person backs out) permanently corrupts the PathTrack
+  // buffer, causing subsequent valid crossings to be missed or detected in the wrong direction.
+  if (path_track_filling_size_ > 1 && path_track_start_ms_ != 0 &&
+      millis() - path_track_start_ms_ > 3500) {
+    path_track_[0] = 0;
+    path_track_[1] = 0;
+    path_track_[2] = 0;
+    path_track_[3] = 0;
+    path_track_filling_size_ = 1;
+    left_previous_status_ = NOBODY;
+    right_previous_status_ = NOBODY;
+    path_track_start_ms_ = 0;
+    state_ = STATE_IDLE;
+    ESP_LOGW(TAG, "path_track_timeout_reset");
+  }
+
+  // Legacy FSM timeout (left-zone-first paths only) - also resets PathTrack
+  uint32_t fsm_timeout = state_ == STATE_ENTRY_ACTIVE ? 2500 : 3500;
+  if (state_ != STATE_IDLE && millis() - state_started_ts > fsm_timeout) {
+    path_track_[0] = 0;
+    path_track_[1] = 0;
+    path_track_[2] = 0;
+    path_track_[3] = 0;
+    path_track_filling_size_ = 1;
+    left_previous_status_ = NOBODY;
+    right_previous_status_ = NOBODY;
+    path_track_start_ms_ = 0;
     state_ = STATE_IDLE;
     ESP_LOGW(TAG, "fsm_timeout_reset");
   }
@@ -415,7 +436,7 @@ void Roode::path_tracking(Zone *zone) {
 
   // left zone
   if (zone == (this->invert_direction_ ? this->exit : this->entry)) {
-    if (CurrentZoneStatus != LeftPreviousStatus) {
+    if (CurrentZoneStatus != left_previous_status_) {
       // event in left zone has occured
       AnEventHasOccured = 1;
 
@@ -428,17 +449,17 @@ void Roode::path_tracking(Zone *zone) {
         AllZonesCurrentStatus += 1;
       }
       // need to check right zone as well ...
-      if (RightPreviousStatus == SOMEONE) {
+      if (right_previous_status_ == SOMEONE) {
         // event in right zone has occured
         AllZonesCurrentStatus += 2;
       }
       // remember for next time
-      LeftPreviousStatus = CurrentZoneStatus;
+      left_previous_status_ = CurrentZoneStatus;
     }
   }
   // right zone
   else {
-    if (CurrentZoneStatus != RightPreviousStatus) {
+    if (CurrentZoneStatus != right_previous_status_) {
       // event in right zone has occured
       AnEventHasOccured = 1;
       if (CurrentZoneStatus == SOMEONE) {
@@ -449,42 +470,42 @@ void Roode::path_tracking(Zone *zone) {
         }
       }
       // need to check left zone as well ...
-      if (LeftPreviousStatus == SOMEONE) {
+      if (left_previous_status_ == SOMEONE) {
         // event in left zone has occured
         AllZonesCurrentStatus += 1;
       }
       // remember for next time
-      RightPreviousStatus = CurrentZoneStatus;
+      right_previous_status_ = CurrentZoneStatus;
     }
   }
 
   // if an event has occured
   if (AnEventHasOccured) {
     ESP_LOGD(TAG, "Event has occured, AllZonesCurrentStatus: %d", AllZonesCurrentStatus);
-    if (PathTrackFillingSize < 4) {
-      PathTrackFillingSize++;
+    if (path_track_filling_size_ < 4) {
+      path_track_filling_size_++;
+    }
+    // Start the partial-path timeout clock on first event
+    if (path_track_start_ms_ == 0) {
+      path_track_start_ms_ = millis();
     }
 
     // if nobody anywhere lets check if an exit or entry has happened
-    if ((LeftPreviousStatus == NOBODY) && (RightPreviousStatus == NOBODY)) {
+    if ((left_previous_status_ == NOBODY) && (right_previous_status_ == NOBODY)) {
       ESP_LOGD(TAG, "Nobody anywhere, AllZonesCurrentStatus: %d", AllZonesCurrentStatus);
-      // check exit or entry only if PathTrackFillingSize is 4 (for example 0 1
-      // 3 2) and last event is 0 (nobobdy anywhere)
-      if (PathTrackFillingSize == 4) {
-        // check exit or entry. no need to check PathTrack[0] == 0 , it is
-        // always the case
-
-        if ((PathTrack[1] == 1) && (PathTrack[2] == 3) && (PathTrack[3] == 2)) {
-          // This an exit
+      // check exit or entry only if path_track_filling_size_ is 4 (for example 0 1
+      // 3 2) and last event is 0 (nobody anywhere)
+      if (path_track_filling_size_ == 4) {
+        if ((path_track_[1] == 1) && (path_track_[2] == 3) && (path_track_[3] == 2)) {
+          // Left zone first = Exit
           ESP_LOGI("Roode pathTracking", "Exit detected.");
-
           this->updateCounter(-1);
           last_valid_crossing_ts_ = millis();
           if (entry_exit_event_sensor != nullptr) {
             entry_exit_event_sensor->publish_state("Exit");
           }
-        } else if ((PathTrack[1] == 2) && (PathTrack[2] == 3) && (PathTrack[3] == 1)) {
-          // This an entry
+        } else if ((path_track_[1] == 2) && (path_track_[2] == 3) && (path_track_[3] == 1)) {
+          // Right zone first = Entry
           ESP_LOGI("Roode pathTracking", "Entry detected.");
           this->updateCounter(1);
           last_valid_crossing_ts_ = millis();
@@ -494,22 +515,21 @@ void Roode::path_tracking(Zone *zone) {
         }
       }
 
-      PathTrackFillingSize = 1;
+      path_track_filling_size_ = 1;
+      path_track_start_ms_ = 0;
       state_ = STATE_IDLE;
     } else {
-      // update PathTrack
-      // example of PathTrack update
+      // update path_track_
+      // example of path_track_ update
       // 0
       // 0 1
       // 0 1 3
-      // 0 1 3 1
-      // 0 1 3 3
-      // 0 1 3 2 ==> if next is 0 : check if exit
-      PathTrack[PathTrackFillingSize - 1] = AllZonesCurrentStatus;
+      // 0 1 3 2 ==> if next is 0 : exit
+      path_track_[path_track_filling_size_ - 1] = AllZonesCurrentStatus;
     }
   }
   if (presence_sensor != nullptr) {
-    if (CurrentZoneStatus == NOBODY && LeftPreviousStatus == NOBODY && RightPreviousStatus == NOBODY) {
+    if (CurrentZoneStatus == NOBODY && left_previous_status_ == NOBODY && right_previous_status_ == NOBODY) {
       // nobody is in the sensing area
       presence_sensor->publish_state(false);
     }

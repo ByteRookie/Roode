@@ -84,7 +84,12 @@ void Zone::calibrateThreshold(TofSensor *distanceSensor, int number_attempts) {
       ESP_LOGW(CALIBRATION, "Distance read failed during calibration. status: %d", sensor_status);
       break;
     }
-    zone_distances.push_back(this->getDistance());
+    // Use the filtered distance (getMinDistance) so the calibrated idle baseline
+    // matches the same metric used during detection, preventing threshold mismatches.
+    uint16_t d = this->getMinDistance();
+    if (d == 0 || d > 4000)
+      continue;  // skip invalid readings during calibration
+    zone_distances.push_back(d);
     sum += zone_distances.back();
   };
   if (zone_distances.empty()) {

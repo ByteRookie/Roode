@@ -4,6 +4,7 @@
 #include "Arduino.h"
 
 #include "esphome/components/binary_sensor/binary_sensor.h"
+#include "esphome/components/select/select.h"
 #include "esphome/components/sensor/sensor.h"
 #include "esphome/components/text_sensor/text_sensor.h"
 #include "esphome/core/application.h"
@@ -13,6 +14,12 @@
 #include "esphome/core/preferences.h"
 #include "orientation.h"
 #include "zone.h"
+
+namespace esphome {
+namespace roode {
+class FilterModeSelect;  // forward declaration — full type in select.h
+}
+}
 
 using namespace esphome::vl53l1x;
 using TofSensor = esphome::vl53l1x::VL53L1X;
@@ -136,6 +143,9 @@ class Roode : public PollingComponent {
     entry->set_filter_window(window);
     exit->set_filter_window(window);
   }
+  void set_filter_mode_select(FilterModeSelect *sel) { filter_mode_select_ = sel; }
+  /** Apply a filter mode at runtime, updating zones and persisting to flash. */
+  void apply_filter_mode(FilterMode mode);
   void set_invalid_distance_limit(uint8_t limit) { invalid_distance_limit_ = limit; }
   void set_restart_timeout(uint32_t ms) { restart_timeout_ms_ = ms; }
   void set_cpu_optimization_thresholds(float activate, float deactivate) {
@@ -156,6 +166,7 @@ class Roode : public PollingComponent {
  protected:
   TofSensor *distanceSensor;
   Zone *current_zone = entry;
+  FilterModeSelect *filter_mode_select_{nullptr};
   sensor::Sensor *distance_entry{nullptr};
   sensor::Sensor *distance_exit{nullptr};
   number::Number *people_counter{nullptr};
@@ -191,7 +202,8 @@ class Roode : public PollingComponent {
   };
   CalibrationPrefs calibration_data_[2];
   ESPPreferenceObject calibration_prefs_[2];
-  bool calibration_persistence_{false};
+  ESPPreferenceObject filter_mode_pref_;
+  bool calibration_persistence_{true};
   bool fail_safe_triggered_{false};
   uint32_t last_calibration_ts_{0};
   uint32_t auto_calibration_interval_sec_{4 * 60 * 60};
@@ -248,6 +260,7 @@ class Roode : public PollingComponent {
   uint32_t last_loop_update_ts_{0};
   uint32_t last_sensor_restart_ts_{0};
   uint32_t restart_timeout_ms_{30000};
+  uint32_t restart_backoff_ms_{30000};
   uint8_t invalid_distance_limit_{10};
   uint8_t invalid_read_count_{0};
   uint8_t restart_attempt_count_{0};

@@ -26,20 +26,21 @@
 #     • Distance Zone 0  • Distance Zone 1  • Presence
 #
 #   Configuration  (calibration + all tuning controls)
-#     • Calibrate Empty Room   • Calibrate With Person
-#     • Calibrate Low Obstacle • Calibrate High Obstacle
-#     • Restart                • Performance Mode
+#     • Calibration Mode (select)  • Run Calibration (button)
+#     • Restart                    • Performance Mode  (disabled by default)
 #     • Filter Window  • Sampling       • Filter Mode    • Ranging Mode
 #     • Entry / Exit Max & Min Threshold
 #     • Entry / Exit ROI Height & Width
 #     • Invert Direction  • Save Calibration to Flash
 #     • Auto Calibration Interval
 #
-#   Diagnostic  (collapsed by default — raw readbacks)
-#     • Threshold sensors  • ROI sensors
-#     • Sensor Status Code • Manual Adjustments
-#     • Loop Time  • CPU Usage  • RAM Free
+#   Diagnostic  (collapsed by default — raw readbacks, hidden when Performance Mode ON)
+#     • Threshold sensors  • ROI sensors           (disabled by default)
+#     • Sensor Status Code • Manual Adjustments     (disabled by default)
+#     • Loop Time  • CPU Usage  • RAM Free  • Flash Used  (disabled by default)
 #     • Version    • Features
+#     • (optional) Interrupt Status • XSHUT State
+#     • (optional) Entry Presence   • Exit Presence
 #
 # ─────────────────────────────────────────────────────────────────────────────
 substitutions:
@@ -105,13 +106,27 @@ number:
 select:
   - platform: roode
     roode_id: ${roode_id}
-    # entity_category: config → Configuration section
     filter_mode:
       name: $friendly_name Filter Mode
       entity_category: config
     ranging_mode:
       name: $friendly_name Ranging Mode
       entity_category: config
+
+  - platform: template
+    name: $friendly_name Calibration Mode
+    id: calibration_mode_select
+    entity_category: config
+    icon: mdi:tune
+    options:
+      - "Empty Room"
+      - "With Person"
+      - "Low Obstacle"
+      - "High Obstacle"
+    initial_option: "Empty Room"
+    optimistic: true
+    set_action:
+      - lambda: ""
 
 switch:
   - platform: roode
@@ -126,6 +141,7 @@ switch:
     performance_mode:
       name: $friendly_name Performance Mode
       entity_category: config
+      disabled_by_default: true
 
 # ── Sensors: passive readouts (no entity_category → Sensors) ─────────────────
 
@@ -134,37 +150,38 @@ binary_sensor:
     roode_id: ${roode_id}
     presence:
       name: $friendly_name Presence
+      device_class: occupancy
+
+    # Optional: uncomment to expose XSHUT pin state (diagnostic)
+    # sensor_xshut_state:
+    #   name: $friendly_name XSHUT State
+    #   entity_category: diagnostic
+
+    # Optional: uncomment to expose per-zone presence sensors
+    # zones:
+    #   entry:
+    #     presence:
+    #       name: $friendly_name Entry Zone Presence
+    #       device_class: occupancy
+    #   exit:
+    #     presence:
+    #       name: $friendly_name Exit Zone Presence
+    #       device_class: occupancy
 
 # ── Configuration: calibration controls + all tuning knobs ──────────────────
 
 button:
   - platform: template
-    name: $friendly_name Calibrate Empty Room
-    icon: mdi:ruler-square-compass
+    name: $friendly_name Run Calibration
+    icon: mdi:play-circle
     entity_category: config
     on_press:
-      - lambda: "id(${roode_id})->recalibration();"
-
-  - platform: template
-    name: $friendly_name Calibrate With Person
-    icon: mdi:human-greeting
-    entity_category: config
-    on_press:
-      - lambda: "id(${roode_id})->person_calibration();"
-
-  - platform: template
-    name: $friendly_name Calibrate Low Obstacle
-    icon: mdi:dog
-    entity_category: config
-    on_press:
-      - lambda: "id(${roode_id})->calibrate_low_obstacle();"
-
-  - platform: template
-    name: $friendly_name Calibrate High Obstacle
-    icon: mdi:door-open
-    entity_category: config
-    on_press:
-      - lambda: "id(${roode_id})->calibrate_high_obstacle();"
+      - lambda: |-
+          auto sel = id(calibration_mode_select).state;
+          if (sel == "Empty Room")         id(${roode_id})->recalibration();
+          else if (sel == "With Person")   id(${roode_id})->person_calibration();
+          else if (sel == "Low Obstacle")  id(${roode_id})->calibrate_low_obstacle();
+          else if (sel == "High Obstacle") id(${roode_id})->calibrate_high_obstacle();
 
   - platform: restart
     name: $friendly_name Restart
@@ -172,44 +189,65 @@ button:
 
 # ── Diagnostic: raw sensor data for setup and troubleshooting ────────────────
 # All sensor entities default to entity_category: diagnostic (set in sensor.py).
+# Sensors marked with (*) are suppressed (show "unavailable") when Performance
+# Mode is ON — they are only useful during setup/troubleshooting.
 
 sensor:
   - platform: roode
-    id: roode_sensors
     roode_id: ${roode_id}
     distance_entry:
-      name: $friendly_name Distance Zone 0
-      entity_category: ""          # Sensors section (override diagnostic default)
+      name: $friendly_name Distance Zone 0  # (*) suppressed in Performance Mode
+      entity_category: ""                   # Sensors section (override diagnostic default)
       filters:
         - delta: 100
     distance_exit:
-      name: $friendly_name Distance Zone 1
-      entity_category: ""          # Sensors section (override diagnostic default)
+      name: $friendly_name Distance Zone 1  # (*) suppressed in Performance Mode
+      entity_category: ""                   # Sensors section (override diagnostic default)
       filters:
         - delta: 100
     max_threshold_entry:
       name: $friendly_name Max Zone 0
+      disabled_by_default: true
     max_threshold_exit:
       name: $friendly_name Max Zone 1
+      disabled_by_default: true
     min_threshold_entry:
       name: $friendly_name Min Zone 0
+      disabled_by_default: true
     min_threshold_exit:
       name: $friendly_name Min Zone 1
+      disabled_by_default: true
     roi_height_entry:
       name: $friendly_name ROI Height Zone 0
+      disabled_by_default: true
     roi_width_entry:
       name: $friendly_name ROI Width Zone 0
+      disabled_by_default: true
     roi_height_exit:
       name: $friendly_name ROI Height Zone 1
+      disabled_by_default: true
     roi_width_exit:
       name: $friendly_name ROI Width Zone 1
+      disabled_by_default: true
     sensor_status:
       name: $friendly_name Sensor Status Code
+      disabled_by_default: true
     manual_adjustment_count:
       name: $friendly_name Manual Adjustments
+      disabled_by_default: true
     loop_time:
-      name: $friendly_name Loop Time
+      name: $friendly_name Loop Time         # (*) suppressed in Performance Mode
+      disabled_by_default: true
     cpu_usage:
-      name: $friendly_name CPU Usage
+      name: $friendly_name CPU Usage         # (*) suppressed in Performance Mode
+      disabled_by_default: true
     ram_free:
-      name: $friendly_name RAM Free
+      name: $friendly_name RAM Free          # (*) suppressed in Performance Mode
+      disabled_by_default: true
+    flash_free:
+      name: $friendly_name Flash Used        # (*) suppressed in Performance Mode
+      disabled_by_default: true
+
+    # Optional: uncomment to expose interrupt status (diagnostic, advanced)
+    # interrupt_status:
+    #   name: $friendly_name Interrupt Status
